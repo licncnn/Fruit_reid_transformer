@@ -1,0 +1,48 @@
+_BASE_: ../Base-bagtricks.yml
+
+DATASETS:
+  NAMES: ("AppleManifestReID",)
+  TESTS: ("AppleManifestReID",)
+
+INPUT:
+  SIZE_TRAIN: [448, 448]
+  SIZE_TEST: [448, 448]
+  FLIP:
+    ENABLED: True
+    PROB: 0.2
+  CJ:
+    ENABLED: True
+    PROB: 0.4
+    BRIGHTNESS: 0.16
+    CONTRAST: 0.14
+    SATURATION: 0.12
+    HUE: 0.02
+  REA:
+    ENABLED: True
+    PROB: 0.15
+  PADDING:
+    ENABLED: True
+
+DATALOADER:
+  SAMPLER_TRAIN: NaiveIdentitySampler
+  NUM_INSTANCE: 4
+  NUM_WORKERS: 0
+
+SOLVER:
+  AMP:
+    ENABLED: True
+  MAX_EPOCH: 20
+  BASE_LR: 0.00035
+  IMS_PER_BATCH: 16
+  STEPS: [10, 16]
+  WARMUP_ITERS: 100
+  CHECKPOINT_PERIOD: 10
+
+TEST:
+  EVAL_PERIOD: 5
+  IMS_PER_BATCH: 16
+  METRIC: cosine
+  RERANK:
+    ENABLED: False
+
+OUTPUT_DIR: ../../outputs/fastreid/apple_manifest_bagtricks_R50_mixed_e20

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wogan Dark Spot Annotator</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Arial, "Microsoft YaHei", sans-serif;
+      background: #f5f5f2;
+      color: #1f2933;
+    }
+    body {
+      margin: 0;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 16px;
+      background: #fff;
+      border-bottom: 1px solid #d7d7d0;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      min-width: 260px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 1px solid #a8aca3;
+      background: #fff;
+      color: #1f2933;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: #176f4d;
+      border-color: #176f4d;
+      color: #fff;
+    }
+    button.warn {
+      background: #8a3d1f;
+      border-color: #8a3d1f;
+      color: #fff;
+    }
+    button.active {
+      outline: 2px solid #176f4d;
+      background: #e5f3ed;
+    }
+    input[type="range"] {
+      width: 120px;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      gap: 0;
+      min-height: calc(100vh - 58px);
+    }
+    aside {
+      border-right: 1px solid #d7d7d0;
+      background: #fff;
+      overflow: auto;
+      max-height: calc(100vh - 58px);
+    }
+    .case {
+      padding: 9px 12px;
+      border-bottom: 1px solid #eee;
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1.25;
+    }
+    .case.current {
+      background: #e5f3ed;
+      border-left: 4px solid #176f4d;
+      padding-left: 8px;
+    }
+    .case .meta {
+      color: #667085;
+      margin-top: 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .status {
+      display: inline-block;
+      margin-left: 6px;
+      color: #fff;
+      background: #7a7f75;
+      border-radius: 999px;
+      padding: 1px 6px;
+      font-size: 11px;
+    }
+    .status.annotated {
+      background: #176f4d;
+    }
+    .status.skip {
+      background: #8a3d1f;
+    }
+    .stage {
+      padding: 16px;
+      overflow: auto;
+    }
+    .canvas-wrap {
+      position: relative;
+      display: inline-block;
+      background: #222;
+      line-height: 0;
+      box-shadow: 0 1px 12px rgba(0,0,0,0.16);
+      user-select: none;
+    }
+    canvas {
+      position: absolute;
+      left: 0;
+      top: 0;
+      image-rendering: auto;
+    }
+    #imageCanvas {
+      position: static;
+    }
+    .hint {
+      margin-top: 10px;
+      color: #555;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title" id="title">Loading...</div>
+    <div class="toolbar">
+      <button id="prevBtn">上一张</button>
+      <button id="nextBtn">下一张</button>
+      <button id="drawBtn" class="active">画笔</button>
+      <button id="eraseBtn">橡皮</button>
+      <label>笔刷 <input id="brush" type="range" min="3" max="80" value="18"></label>
+      <button id="clearBtn">清空</button>
+      <button id="skipBtn" class="warn">无暗斑/跳过</button>
+      <button id="saveBtn" class="primary">保存标注</button>
+    </div>
+  </header>
+  <main>
+    <aside id="caseList"></aside>
+    <section class="stage">
+      <div class="canvas-wrap" id="wrap">
+        <canvas id="imageCanvas"></canvas>
+        <canvas id="maskCanvas"></canvas>
+      </div>
+      <div class="hint">
+        用鼠标左键涂抹暗斑/色素异常区域；没暗斑就点“无暗斑/跳过”。保存后会自动进入下一张。
+      </div>
+    </section>
+  </main>
+  <script>
+    const imageCanvas = document.getElementById('imageCanvas');
+    const maskCanvas = document.getElementById('maskCanvas');
+    const imageCtx = imageCanvas.getContext('2d');
+    const maskCtx = maskCanvas.getContext('2d');
+    const title = document.getElementById('title');
+    const caseList = document.getElementById('caseList');
+    const brush = document.getElementById('brush');
+    const drawBtn = document.getElementById('drawBtn');
+    const eraseBtn = document.getElementById('eraseBtn');
+    let cases = [];
+    let current = 0;
+    let drawing = false;
+    let mode = 'draw';
+    let last = null;
+
+    async function loadCases() {
+      const res = await fetch('/api/cases');
+      const data = await res.json();
+      cases = data.cases;
+      renderCases();
+      await loadCase(0);
+    }
+
+    function renderCases() {
+      caseList.innerHTML = '';
+      cases.forEach((item, idx) => {
+        const div = document.createElement('div');
+        div.className = 'case' + (idx === current ? ' current' : '');
+        const statusClass = item.status === 'annotated' ? 'annotated' : (item.status === 'skip' ? 'skip' : '');
+        div.innerHTML = `<strong>${idx + 1}. ${item.pid}</strong><span class="status ${statusClass}">${item.status}</span><div class="meta">${item.source} · ${item.path}</div>`;
+        div.onclick = () => loadCase(idx);
+        caseList.appendChild(div);
+      });
+    }
+
+    async function loadCase(idx) {
+      if (idx < 0 || idx >= cases.length) return;
+      current = idx;
+      const item = cases[current];
+      title.textContent = `${current + 1}/${cases.length}  ${item.pid}  ${item.source}`;
+      const img = new Image();
+      img.onload = () => {
+        imageCanvas.width = img.naturalWidth;
+        imageCanvas.height = img.naturalHeight;
+        maskCanvas.width = img.naturalWidth;
+        maskCanvas.height = img.naturalHeight;
+        imageCtx.clearRect(0, 0, imageCanvas.width, imageCanvas.height);
+        imageCtx.drawImage(img, 0, 0);
+        maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+        maskCtx.globalCompositeOperation = 'source-over';
+        renderCases();
+      };
+      img.src = `/api/image?id=${item.id}&t=${Date.now()}`;
+    }
+
+    function canvasPoint(evt) {
+      const rect = maskCanvas.getBoundingClientRect();
+      const scaleX = maskCanvas.width / rect.width;
+      const scaleY = maskCanvas.height / rect.height;
+      return {
+        x: (evt.clientX - rect.left) * scaleX,
+        y: (evt.clientY - rect.top) * scaleY
+      };
+    }
+
+    function strokeTo(point) {
+      const size = Number(brush.value);
+      maskCtx.lineCap = 'round';
+      maskCtx.lineJoin = 'round';
+      maskCtx.lineWidth = size;
+      if (mode === 'erase') {
+        maskCtx.globalCompositeOperation = 'destination-out';
+        maskCtx.strokeStyle = 'rgba(0,0,0,1)';
+      } else {
+        maskCtx.globalCompositeOperation = 'source-over';
+        maskCtx.strokeStyle = 'rgba(255,0,0,0.48)';
+      }
+      maskCtx.beginPath();
+      if (last) {
+        maskCtx.moveTo(last.x, last.y);
+      } else {
+        maskCtx.moveTo(point.x, point.y);
+      }
+      maskCtx.lineTo(point.x, point.y);
+      maskCtx.stroke();
+      last = point;
+    }
+
+    maskCanvas.addEventListener('pointerdown', (evt) => {
+      drawing = true;
+      last = canvasPoint(evt);
+      strokeTo(last);
+      maskCanvas.setPointerCapture(evt.pointerId);
+    });
+    maskCanvas.addEventListener('pointermove', (evt) => {
+      if (!drawing) return;
+      strokeTo(canvasPoint(evt));
+    });
+    maskCanvas.addEventListener('pointerup', () => {
+      drawing = false;
+      last = null;
+    });
+
+    function setMode(next) {
+      mode = next;
+      drawBtn.classList.toggle('active', mode === 'draw');
+      eraseBtn.classList.toggle('active', mode === 'erase');
+    }
+
+    async function save(status) {
+      let maskPng = '';
+      if (status === 'annotated') {
+        const tmp = document.createElement('canvas');
+        tmp.width = maskCanvas.width;
+        tmp.height = maskCanvas.height;
+        const ctx = tmp.getContext('2d');
+        const pixels = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+        const out = ctx.createImageData(maskCanvas.width, maskCanvas.height);
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          const alpha = pixels.data[i + 3] > 0 ? 255 : 0;
+          out.data[i] = alpha;
+          out.data[i + 1] = alpha;
+          out.data[i + 2] = alpha;
+          out.data[i + 3] = 255;
+        }
+        ctx.putImageData(out, 0, 0);
+        maskPng = tmp.toDataURL('image/png');
+      }
+      await fetch('/api/save', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({id: cases[current].id, status, mask_png: maskPng, brush_size: Number(brush.value)})
+      });
+      cases[current].status = status;
+      renderCases();
+      await loadCase(Math.min(current + 1, cases.length - 1));
+    }
+
+    document.getElementById('prevBtn').onclick = () => loadCase(current - 1);
+    document.getElementById('nextBtn').onclick = () => loadCase(current + 1);
+    drawBtn.onclick = () => setMode('draw');
+    eraseBtn.onclick = () => setMode('erase');
+    document.getElementById('clearBtn').onclick = () => maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    document.getElementById('saveBtn').onclick = () => save('annotated');
+    document.getElementById('skipBtn').onclick = () => save('skip');
+
+    window.addEventListener('keydown', (evt) => {
+      if (evt.key === 'a') loadCase(current - 1);
+      if (evt.key === 'd') loadCase(current + 1);
+      if (evt.key === 's') save('annotated');
+      if (evt.key === 'x') save('skip');
+      if (evt.key === 'e') setMode(mode === 'draw' ? 'erase' : 'draw');
+    });
+
+    loadCases();
+  </script>
+</body>
+</html>
